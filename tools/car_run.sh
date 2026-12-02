@@ -32,14 +32,15 @@ stop_all() {
     say "停止所有 ROS 进程…"
     pkill -f 'ros2 launc[h]' 2>/dev/null
     pkill -f 'ros2 ru[n]' 2>/dev/null
+    pkill -f '/opt/ros/humble/' 2>/dev/null
     pkill -f 'smartcar_ws/instal[l]' 2>/dev/null
     pkill -f 'wheeltec_ros2/instal[l]' 2>/dev/null
     pkill -f 'component_containe[r]' 2>/dev/null
     pkill -f 'slam_gmappin[g]' 2>/dev/null
     sleep 3
     # 反复 kill 后 FastDDS 共享内存会脏（现象：话题都在但收不到数据）
-    rm -f /dev/shm/fastrtps_* 2>/dev/null
-    sudo -n rm -f /dev/shm/fastrtps_* 2>/dev/null
+    rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps_* 2>/dev/null
+    sudo -n rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps_* 2>/dev/null
     say "已停止"
 }
 
@@ -68,7 +69,7 @@ start_nav2() {
     say "启动 nav2（等 25s）…"
     nohup ros2 launch wheeltec_nav2 bringup_launch.py \
         map:="$MAP_YAML" params_file:="$NAV_PARAMS" \
-        use_sim_time:=false autostart:=true \
+        use_sim_time:=false autostart:=true use_composition:=False \
         > /tmp/car_nav2.log 2>&1 &
     sleep 25
 }
