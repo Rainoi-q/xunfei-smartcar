@@ -51,6 +51,8 @@ vision_detect:
     band_height_px: 12
     min_line_pixels: 300
     max_slope: 1.5
+    max_run_width_ratio: 0.20  # 单带最宽 run 占画宽比例，超过当人物/影子丢弃
+    min_bands: 3               # 至少 3 条横带都有线才算数，防单块黑斑触发
 
     # 二维码：一条码需包含这些字段才算有效
     qr_interval: 0.5

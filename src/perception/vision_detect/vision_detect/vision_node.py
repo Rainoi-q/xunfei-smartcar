@@ -66,6 +66,9 @@ class VisionDetect(Node):
         self.declare_parameter('band_height_px', 12)
         self.declare_parameter('min_line_pixels', 300)
         self.declare_parameter('max_slope', 1.5)
+        # 防“追人”：一条线每带都细，腿/背包/影子是宽带
+        self.declare_parameter('max_run_width_ratio', 0.20)
+        self.declare_parameter('min_bands', 3)
 
         # ---------------- 二维码 ----------------
         self.declare_parameter('qr_interval', 0.5)
@@ -115,7 +118,10 @@ class VisionDetect(Node):
             num_bands=int(self.get_parameter('num_bands').value),
             band_height_px=int(self.get_parameter('band_height_px').value),
             min_pixels=self.min_line_pixels,
-            max_slope=float(self.get_parameter('max_slope').value))
+            max_slope=float(self.get_parameter('max_slope').value),
+            max_run_width_ratio=float(
+                self.get_parameter('max_run_width_ratio').value),
+            min_bands=int(self.get_parameter('min_bands').value))
 
         self._last_qr_text = None
         self._last_qr_seen = 0.0

@@ -66,6 +66,33 @@ def test_too_few_pixels_is_lost():
     assert result.lost
 
 
+def test_wide_blob_is_rejected():
+    """人腿/背包在横带里是一大块，不是线，不能当线跟。"""
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    mask[:, 250:450] = 255          # 200px 宽的黑块，贯穿整幅
+    result = _tracker().extract(mask)
+    assert result.lost
+    assert math.isnan(result.offset)
+
+
+def test_blob_in_single_band_is_rejected():
+    """只在一个横带里出现的黑斑（阴影/反光）不算线。"""
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    mask[460:470, 300:330] = 255    # 只有靠近车头的一小块
+    result = _tracker().extract(mask)
+    assert result.lost
+
+
+def test_narrow_line_beside_wide_blob_still_tracked():
+    """旁边有宽带（人影）时，细线本身不受影响。"""
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    mask[:, 100:400] = 255          # 宽带干扰
+    mask[:, 520:540] = 255          # 右侧细线
+    result = _tracker().extract(mask)
+    assert not result.lost
+    assert result.offset > 0.4
+
+
 def test_offset_never_exceeds_one():
     mask = np.zeros((480, 640), dtype=np.uint8)
     mask[:, 0:8] = 255

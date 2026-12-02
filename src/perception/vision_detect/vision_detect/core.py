@@ -41,13 +41,19 @@ class LineTracker:
     """
 
     def __init__(self, num_bands=10, band_height_px=12, min_pixels=300,
-                 min_run_width=3, max_center_jump=0.30, max_slope=1.5):
+                 min_run_width=3, max_center_jump=0.30, max_slope=1.5,
+                 max_run_width_ratio=0.20, min_bands=3):
         self.num_bands = max(2, int(num_bands))
         self.band_height_px = max(2, int(band_height_px))
         self.min_pixels = max(0, int(min_pixels))
         self.min_run_width = max(1, int(min_run_width))
         self.max_center_jump = float(max_center_jump)   # 占画宽比例
         self.max_slope = float(max_slope)
+        # 一条线在任一横带里都是“细长”的；整条腿/背包/人影是“宽带”。
+        # 超过画宽这个比例的 run 直接丢弃，防止车把路人当成线去追。
+        self.max_run_width_ratio = float(max_run_width_ratio)
+        # 至少要在这么多条横带里都看到线，才认为真的有线（单块黑斑不算）。
+        self.min_bands = max(1, int(min_bands))
 
     def extract(self, mask):
         """mask: (H, W) 的 bool / uint8 二值图（非 0 为线）。返回 LineResult。"""
@@ -63,6 +69,8 @@ class LineTracker:
         band_h = min(self.band_height_px,
                      max(4, height // self.num_bands))
         max_jump = max(8.0, self.max_center_jump * width)
+        max_run_width = max(self.min_run_width,
+                            int(self.max_run_width_ratio * width))
 
         prev_center = width / 2.0
         points = []
@@ -85,8 +93,11 @@ class LineTracker:
 
             candidates = []
             for start, end in runs:
-                if end - start + 1 < self.min_run_width:
+                width_px = end - start + 1
+                if width_px < self.min_run_width:
                     continue
+                if width_px > max_run_width:
+                    continue  # 太宽，是腿/背包/影子，不是线
                 mass = float(col[start:end + 1].sum())
                 if mass <= 0.0:
                     continue
@@ -109,6 +120,8 @@ class LineTracker:
 
         if not points:
             return LineResult(bands_used=0)
+        if len(points) < self.min_bands:
+            return LineResult(bands_used=len(points))
 
         if len(points) >= 2:
             ys = np.array([p[1] for p in points], dtype=np.float64)
