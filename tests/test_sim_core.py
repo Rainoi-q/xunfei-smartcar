@@ -5,8 +5,8 @@ import math
 import numpy as np
 import pytest
 
-from virtual_sim.core import Pose2D, SimCar, World
-from virtual_sim.qr_asset import QR_MATRIX, QR_PAYLOAD
+from virtual_sim.core import (Pose2D, SimCar, World, load_occupancy_map)
+from virtual_sim.qr_asset import QR_ASSETS, QR_MATRIX, QR_PAYLOADS, QR_PAYLOAD
 
 
 @pytest.fixture(scope='module')
@@ -19,6 +19,33 @@ def test_qr_asset_is_square_and_decodable_size():
     assert all(len(row) == 37 for row in QR_MATRIX)
     assert all(set(row) <= {'0', '1'} for row in QR_MATRIX)
     assert 'door_3' in QR_PAYLOAD
+
+
+def test_qr_assets_contains_url_variants():
+    assert set(QR_ASSETS) == {'legacy', 'url_food', 'url_daily',
+                              'url_electronics', 'park'}
+    assert QR_ASSETS['legacy'] == QR_MATRIX
+    for name, matrix in QR_ASSETS.items():
+        n = len(matrix)
+        assert n > 0 and all(len(row) == n for row in matrix), name
+        assert all(set(row) <= {'0', '1'} for row in matrix), name
+    for key in ('food', 'daily', 'electronics'):
+        assert QR_PAYLOADS['url_' + key] == (
+            'http://192.168.0.100:3000/api/' + key)
+    # 泊车码不带 destination，mission_manager/qr_order_resolver 都会忽略
+    assert QR_PAYLOADS['park'] == '{"park":true}'
+    assert 'destination' not in QR_PAYLOADS['park']
+
+
+def test_world_accepts_custom_qr_matrix():
+    matrix = QR_ASSETS['url_food']
+    world = World(ppm=50, camera_w=64, camera_h=48, size_m=6.0,
+                  qr_matrix=matrix)
+    assert world.qr_matrix == matrix
+    assert world._qr_image(world.qr_matrix).size == (25, 25)
+
+    default = World(ppm=50, camera_w=64, camera_h=48, size_m=6.0)
+    assert default.qr_matrix == QR_MATRIX
 
 
 def test_start_is_inside_world(world):
@@ -160,3 +187,135 @@ def test_simcar_clamped_inside_walls(world):
     car.clamp_to_world(world)
     assert car.pose.x >= world.wall
     assert car.pose.y >= world.wall
+
+
+# ----------------------------------------------------------------------
+# 真实栅格地图模式（map_yaml）
+# ----------------------------------------------------------------------
+
+def _write_map(tmp_path, occupied=(), unknown=(), width=60, height=60):
+    """写一张 6m x 6m、origin=(-1,-1) 的测试地图，返回 YAML 路径。"""
+    from PIL import Image
+    pixels = np.full((height, width), 254, dtype=np.uint8)
+    for x0, y0, x1, y1 in occupied:
+        pixels[y0:y1, x0:x1] = 0
+    for x0, y0, x1, y1 in unknown:
+        pixels[y0:y1, x0:x1] = 205
+    image_path = tmp_path / 'test_map.pgm'
+    Image.fromarray(pixels).save(image_path)
+    yaml_path = tmp_path / 'test_map.yaml'
+    yaml_path.write_text(
+        'image: %s\nmode: trinary\nresolution: 0.1\n'
+        'origin: [-1.0, -1.0, 0.0]\nnegate: 0\n'
+        'occupied_thresh: 0.65\nfree_thresh: 0.196\n' % image_path.name,
+        encoding='utf-8')
+    return str(yaml_path)
+
+
+def _map_world(tmp_path, **kwargs):
+    yaml_path = _write_map(tmp_path, kwargs.pop('occupied', ()),
+                           kwargs.pop('unknown', ()))
+    options = dict(map_yaml=yaml_path, map_ppm=100, camera_w=320,
+                   camera_h=240, map_start=Pose2D(0.0, 0.0, 0.0),
+                   map_qr=(2.0, 0.0), map_qr_size=0.4)
+    options.update(kwargs)
+    return World(**options)
+
+
+def test_load_occupancy_map_three_values(tmp_path):
+    yaml_path = _write_map(tmp_path, occupied=[(10, 10, 20, 20)],
+                           unknown=[(30, 30, 40, 40)])
+    grid = load_occupancy_map(yaml_path)
+    assert grid.width_m == pytest.approx(6.0)
+    assert grid.height_m == pytest.approx(6.0)
+    assert grid.occupied[10, 10]
+    assert grid.unknown[30, 30]
+    assert not grid.occupied[50, 50] and not grid.unknown[50, 50]
+    assert grid.occupied.sum() == 100
+    assert grid.unknown.sum() == 100
+
+
+def test_map_world_uses_real_dimensions(tmp_path):
+    world = _map_world(tmp_path)
+    assert world.map_mode is True
+    assert world.width_m == pytest.approx(6.0)
+    assert world.height_m == pytest.approx(6.0)
+    assert world.image.size == (600, 600)
+    assert world.start.x == pytest.approx(0.0)
+
+
+def test_map_camera_not_mirrored(tmp_path):
+    world = _map_world(tmp_path)
+    for (x, y), color in (((1.0, -0.6), (0, 0, 255)),
+                          ((1.0, 0.6), (0, 255, 0))):
+        px, py = world._to_px(x, y, world.image)
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                world.image.putpixel((int(px) + dx, int(py) + dy), color)
+    frame = world.render_camera(world.start).astype(int)
+    blue = (frame[:, :, 2] > 180) & (frame[:, :, 0] < 80)
+    green = (frame[:, :, 1] > 180) & (frame[:, :, 0] < 80)
+    assert blue.any() and green.any()
+    assert np.argwhere(blue)[:, 1].mean() > 160
+    assert np.argwhere(green)[:, 1].mean() < 160
+
+
+def test_map_depth_hits_wall(tmp_path):
+    world = _map_world(tmp_path, occupied=[(25, 0, 30, 60)])
+    depth = world.render_depth(world.start)
+    # 最上一行地面距离 = far，遮挡距离 = 1.5m（x=1.5 处的墙）
+    assert depth[0, 160] == pytest.approx(1.5, abs=0.08)
+    assert depth.shape == (240, 320)
+
+
+def test_map_scan_hits_wall(tmp_path):
+    world = _map_world(tmp_path, occupied=[(25, 0, 30, 60)])
+    ranges, angle_min, increment = world.scan(
+        world.start, rays=360, max_range=8.0)
+    index = int(round((0.0 - angle_min) / increment)) % 360
+    assert ranges[index] == pytest.approx(1.5, abs=0.08)
+
+
+def test_map_collision_and_clamp(tmp_path):
+    world = _map_world(tmp_path, occupied=[(25, 0, 30, 60)])
+    car = SimCar(Pose2D(0.0, 0.0, 0.0))
+    assert not car.collides(world)
+    assert not world.map_collides(0.0, 0.0, car.body_radius)
+    car.pose = Pose2D(1.5, 0.0, 0.0)
+    assert car.collides(world)
+
+    car.pose = Pose2D(100.0, -100.0, 0.0)
+    car.clamp_to_world(world)
+    assert car.pose.x <= world.origin[0] + world.width_m
+    assert car.pose.y >= world.origin[1]
+
+
+def test_map_qr_board_drawn(tmp_path):
+    world = _map_world(tmp_path)
+    px, py = world._to_px(2.0, 0.0, world.image)
+    pixel = world.image.getpixel((int(px), int(py)))
+    # 板中心应落在二维码的黑白模块上，而不是地图背景灰色
+    assert pixel in ((0, 0, 0), (255, 255, 255))
+
+
+def test_map_overview_car_and_fov(tmp_path):
+    world = _map_world(tmp_path)
+    size = 240
+    frame = world.render_overview(world.start, size=size)
+    height = int(round(size * world.height_m / world.width_m))
+    assert frame.shape == (height, size, 3)
+    assert frame.dtype == np.uint8
+
+    def px(x, y):
+        return (int(round((x - world.origin[0]) * size / world.width_m)),
+                int(round(height - (y - world.origin[1]) * height /
+                          world.height_m)))
+
+    cx, cy = px(0.0, 0.0)
+    # 车体是橙色三角，车中心必被填充
+    assert tuple(frame[cy, cx]) == (255, 140, 0)
+
+    # 车正前方 1 m 在相机视野矩形内，叠了一层蓝色
+    fx, fy = px(1.0, 0.0)
+    r, g, b = (int(v) for v in frame[fy, fx])
+    assert b > r + 20

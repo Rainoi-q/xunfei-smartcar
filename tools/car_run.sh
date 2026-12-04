@@ -9,6 +9,8 @@
 #   bash ~/smartcar_ws/tools/car_run.sh map       # 建图：起 SLAM，走完按回车自动存图
 #   bash ~/smartcar_ws/tools/car_run.sh pose 0 0 0    # 给 AMCL 初始位姿（x y yaw度）
 #   bash ~/smartcar_ws/tools/car_run.sh record door_3 # 把车当前位置录成航点 door_3
+#   bash ~/smartcar_ws/tools/car_run.sh url http://192.168.0.100:3000/api/food
+#                                                # 不拿实物码，模拟扫到 URL 码
 #   bash ~/smartcar_ws/tools/car_run.sh stop      # 全停
 #
 # 为什么录航点要用 navonly：仲裁器 idle 时也会 20Hz 发零速，会跟遥控抢 /cmd_vel。
@@ -59,9 +61,9 @@ start_color() {
 }
 
 start_bringup() {
-    say "启动比赛上层：感知/巡线/避障/任务/HUD/网页（等 20s）…"
+    say "启动比赛上层：感知/巡线/避障/任务/HUD/网页/物品查询服务（等 20s）…"
     nohup ros2 launch smartcar_bringup bringup.launch.py start_web_video:=true \
-        > /tmp/car_bringup.log 2>&1 &
+        start_qr_server:=true > /tmp/car_bringup.log 2>&1 &
     sleep 20
 }
 
@@ -88,6 +90,7 @@ case "${1:-}" in
         start_bringup
         show_url
         say "巡线就绪。发任务： ros2 topic pub --once /mission/start std_msgs/msg/String '{data: door_3}'"
+        say "URL 码：      bash $0 url http://192.168.0.100:3000/api/food"
         ;;
     navonly)
         stop_all
@@ -100,6 +103,7 @@ case "${1:-}" in
         start_bringup
         show_url
         say "上层已起。发任务： ros2 topic pub --once /mission/start std_msgs/msg/String '{data: door_3}'"
+        say "URL 码：      bash $0 url http://192.168.0.100:3000/api/food"
         ;;
     nav)
         stop_all
@@ -171,6 +175,13 @@ EOT
             say "⚠ 航点 $name 没写进文件！先看： tail -20 /tmp/car_record.log"
             say "  最常见原因：nav2/AMCL 没起来（没有 map->base_link），先 navonly + pose 0 0 0"
         fi
+        ;;
+    url)
+        url="${2:-}"
+        if [ -z "$url" ]; then
+            say "用法： bash $0 url <http://host:3000/api/<key>>"; exit 1
+        fi
+        python3 "$WS/tools/publish_qr_url.py" --url "$url"
         ;;
     stop)
         stop_all

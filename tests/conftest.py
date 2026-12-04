@@ -24,6 +24,7 @@ PACKAGE_DIRS = [
     os.path.join(ROOT, 'src', 'control', 'parking'),
     os.path.join(ROOT, 'src', 'mission', 'waypoint_nav'),
     os.path.join(ROOT, 'src', 'mission', 'mission_manager'),
+    os.path.join(ROOT, 'src', 'mission', 'qr_order_resolver'),
     os.path.join(ROOT, 'src', 'interaction', 'hud'),
     os.path.join(ROOT, 'src', 'simulation', 'virtual_sim'),
 ]

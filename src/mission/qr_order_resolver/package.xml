@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>qr_order_resolver</name>
+  <version>0.1.0</version>
+  <description>URL 二维码订单解析：扫码 → 查网站物品 → 映射加工点 → 下发任务</description>
+
+  <maintainer email="1830702190@qq.com">SmartCar Team</maintainer>
+  <license>Apache-2.0</license>
+
+  <depend>rclpy</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-requests</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

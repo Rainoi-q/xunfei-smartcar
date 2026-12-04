@@ -224,9 +224,30 @@ waypoint_nav:
 mission_manager:
   ros__parameters:
     auto_start_from_qr: true
+    # /mission/order（URL 码查网站后的订单，可多段加工点）
+    auto_start_from_order: true
     mission_timeout: 240.0
     status_rate: 1.0
     skip_navigation: false
+
+# ======================================================================
+# URL 二维码订单解析（扫码 → 查网站 → 加工点）
+# config_file（qr_order.yaml）由 launch 传入，不放具名段
+# ======================================================================
+qr_order_resolver:
+  ros__parameters:
+    qr_topic: /perception/qr_payload
+    order_topic: /mission/order
+    status_topic: /perception/qr_order_status
+    mission_status_topic: /mission/status
+    query_timeout: 3.0
+    retry_count: 1
+    retry_backoff: 0.5
+    cooldown: 5.0
+    # 只允许查询这些 host（CSV 通配，空=不限制）；实车建议收紧到
+    # 192.168.0.*，例如 "192.168.0.*,127.0.0.1,localhost"
+    allowed_hosts: ""
+    max_url_length: 2048
 
 # ======================================================================
 # HUD

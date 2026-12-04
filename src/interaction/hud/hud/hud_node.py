@@ -4,6 +4,7 @@
     /camera/color/image_raw    图像底图
     /perception/line           巡线偏移
     /perception/qr_payload     二维码
+    /perception/qr_order_status URL 码查网站/订单结果
     /perception/ocr_text       OCR 文本
     /camera/brightness         光照档位
     /lighting/status           曝光详情
@@ -98,6 +99,7 @@ class Hud(Node):
 
         sub('/perception/line', Float32, 'line')
         sub('/perception/qr_payload', String, 'qr')
+        sub('/perception/qr_order_status', String, 'qorder')
         sub('/perception/ocr_text', String, 'ocr')
         sub('/camera/brightness', Int8, 'brightness')
         sub('/lighting/status', String, 'lighting')
@@ -175,6 +177,8 @@ class Hud(Node):
         self._row(canvas, y, 'LINE', line_text, line_value)
         y += 28
         self._row(canvas, y, 'QR', self._qr_info(), None)
+        y += 28
+        self._row(canvas, y, 'ORDER', self._order_info(), None)
         y += 28
         self._row(canvas, y, 'OCR', self._ocr_info(), None)
         y += 28
@@ -271,6 +275,20 @@ class Hud(Node):
         dest = data.get('destination') or data.get('raw') or '?'
         order = data.get('order_id') or data.get('order') or '?'
         return 'order %s -> %s' % (_ascii(order, 16), _ascii(dest, 24))
+
+    def _order_info(self):
+        msg = self._data.get('qorder')
+        if msg is None or not self._fresh('qorder', 5.0):
+            return '--'
+        data = _json(msg.data)
+        state = _ascii(data.get('state', '?'), 14)
+        item = data.get('item') or '-'
+        category = data.get('category') or '-'
+        destinations = data.get('destinations') or []
+        if not isinstance(destinations, list):
+            destinations = [destinations]
+        dest_text = '/'.join(str(d) for d in destinations if d) or '-'
+        return '%s %s/%s -> %s' % (state, category, item, dest_text)
 
     def _ocr_info(self):
         msg = self._data.get('ocr')

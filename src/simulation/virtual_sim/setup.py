@@ -9,6 +9,8 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/maps',
+         ['maps/WHEELTEC.yaml', 'maps/WHEELTEC.pgm']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -19,6 +21,7 @@ setup(
     entry_points={
         'console_scripts': [
             'sim_node = virtual_sim.sim_node:main',
+            'sim_nav_node = virtual_sim.sim_nav_node:main',
         ],
     },
 )

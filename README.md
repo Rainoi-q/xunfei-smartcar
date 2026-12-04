@@ -40,20 +40,23 @@ smartcar_ws/
 │   │   └── parking/          # 二维码引导泊车（⑨）
 │   ├── mission/
 │   │   ├── waypoint_nav/     # nav2 航点导航 + 航点录制（⑬）
-│   │   └── mission_manager/  # 任务状态机
+│   │   ├── mission_manager/  # 任务状态机（支持多段加工点）
+│   │   └── qr_order_resolver/ # URL 码：查网站物品 → 加工点 + 车上物品服务
 │   ├── interaction/
 │   │   └── hud/              # /hud/image 叠加画面
 │   └── simulation/
 │       └── virtual_sim/      # 2D 虚拟仿真（⑭）
-├── tests/                    # 102 个 pytest（纯算法，无 ROS）
+├── tests/                    # 176 个 pytest（纯算法，无 ROS）
 ├── tools/
 │   ├── local_demo.py         # Windows 上无 ROS 闭环演示
 │   ├── make_qr_samples.py    # 生成可打印二维码
-│   └── gen_qr_asset.py       # 重新生成仿真二维码位图
+│   ├── publish_qr_url.py     # 手动发 URL 二维码内容（不打印实物码）
+│   ├── car_run.sh            # 车上一键脚本（含 url 子命令）
+│   └── gen_qr_asset.py       # 重新生成仿真二维码位图（含 URL 码）
 ├── docs/
 │   ├── 使用说明.md            # ⭐ 上车/仿真/本地演示全流程
 │   ├── 功能对照表.md          # 功能编号 ↔ 代码文件
-│   ├── 接口文档.md            # Topic 契约（v2.0）
+│   ├── 接口文档.md            # Topic 契约（v2.1）
 │   ├── 功能清单.md            # 完成度追踪
 │   ├── 分支与协作规范.md
 │   └── 硬件参数.md
@@ -86,7 +89,7 @@ source install/setup.bash
 ### 3.3 本地验证（不接车）
 
 ```bash
-python -m pytest tests -q                 # 102 个用例，纯算法
+python -m pytest tests -q                 # 176 个用例，纯算法
 python tools/local_demo.py                # 闭环演示 → out/preview.html
 ros2 launch smartcar_bringup sim.launch.py  # ROS 虚拟仿真
 ```
@@ -179,7 +182,7 @@ ros2 run vision_detect vision_node
 
 ## 七、当前里程碑（11-30 初赛提交前）
 
-- [x] 9 项功能代码完成，102 个单元测试通过
+- [x] 9 项功能代码完成，176 个单元测试通过
 - [x] 本地闭环演示跑通（巡线 → 读码 → 泊车）
 - [x] 虚拟仿真一键启动（`sim.launch.py`）
 - [x] 使用说明 / 接口文档 / 功能对照表

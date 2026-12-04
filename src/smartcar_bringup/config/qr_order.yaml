@@ -1,0 +1,39 @@
+# ======================================================================
+# URL 二维码订单映射（qr_order_resolver 使用）
+# ----------------------------------------------------------------------
+# 流程：二维码内容 http://<host>:3000/api/<category>
+#       → 查网站得到物品 → 按类别（或指定物品）映射到加工点路线
+#       → /mission/order 交给 mission_manager 导航 + 泊车
+#
+# 路线名必须是 waypoints.yaml / destinations.yaml 里能导航的名字。
+# 当前实车映射（2026-12-04 确认）：2/3/4 号点就是泊车点，
+# 对应 waypoints.yaml 的 dock_2 / dock_3 / dock_4。
+# ======================================================================
+
+# 类别 → 加工点路线（每类一个加工点）
+destination_map:
+  food: dock_2          # 食品   → 2 号点
+  electronics: dock_3   # 电子   → 3 号点
+  daily: dock_4         # 日用品 → 4 号点
+
+# 可选：个别物品覆盖到别的加工点（优先级高于 destination_map）
+item_destination_map: {}
+  # 例:
+  # 苹果: food_point_b
+  # 手机: electronics_point_b
+
+# 可选：二维码里类别别名（中文/缩写）→ 网站分类 key
+category_aliases: {}
+  # 例:
+  # 食品: food
+  # 日用品: daily
+
+# 类别未知且未设 failure_destinations 时的兜底加工点；空=不下单
+default_destination: ""
+
+# 网站查询失败（超时/HTTP 错误/未知类别）时依次访问的加工点，
+# 每段都是“导航 → 泊车”，全部完成才算 DONE。空=失败即放弃。
+failure_destinations:
+  - dock_2   # 2 号点
+  - dock_3   # 3 号点
+  - dock_4   # 4 号点

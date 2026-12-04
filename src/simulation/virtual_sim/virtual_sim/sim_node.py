@@ -10,6 +10,7 @@
     /scan                    sensor_msgs/LaserScan
     /odom                    nav_msgs/Odometry
     /sim/pose                std_msgs/String (JSON)
+    /sim/overview            sensor_msgs/Image (rgb8) 俯视全景+车位姿
     TF: map -> odom -> base_link
 
 用途：
@@ -23,6 +24,7 @@
 import array
 import json
 import math
+import os
 import time
 
 import numpy as np
@@ -36,6 +38,7 @@ from std_msgs.msg import Bool, String
 from tf2_ros import TransformBroadcaster
 
 from virtual_sim.core import Pose2D, SimCar, World
+from virtual_sim.qr_asset import QR_ASSETS
 
 
 class VirtualSim(Node):
@@ -79,19 +82,88 @@ class VirtualSim(Node):
         # 演示用：任务 DONE/FAILED 后自动复位，循环跑（网页上一直是活动的）
         self.declare_parameter('auto_loop', False)
         self.declare_parameter('loop_delay', 6.0)
+        # 场景里的固定二维码板：legacy（旧 JSON 码）/
+        # url_food / url_daily / url_electronics（URL 码）
+        self.declare_parameter('qr_asset', 'legacy')
+        # 车间泊车码：按航点名前缀在地图上再画几块 PARK 码板，
+        # 位置 = 航点坐标 + 沿航点朝向偏移 park_marker_offset（米）。
+        # 仿真「扫码 → 开去车间」时泊车节点就是靠这几块码找停车位。
+        self.declare_parameter('park_markers', '')
+        self.declare_parameter('waypoints_file', '')
+        self.declare_parameter('park_marker_asset', 'park')
+        self.declare_parameter('park_marker_offset', 0.60)
+        self.declare_parameter('park_marker_size', 0.60)
 
-        self.world = World(
-            size_m=float(self.get_parameter('size_m').value),
-            ppm=int(self.get_parameter('ppm').value),
-            near=float(self.get_parameter('near').value),
-            far=float(self.get_parameter('far').value),
-            lateral_span=float(self.get_parameter('lateral_span').value),
-            camera_w=int(self.get_parameter('width').value),
-            camera_h=int(self.get_parameter('height').value))
-        start = Pose2D(
-            float(self.get_parameter('start_x').value),
-            float(self.get_parameter('start_y').value),
-            float(self.get_parameter('start_yaw').value))
+        # 真实栅格地图模式：map_yaml 指向 WHEELTEC.yaml 时，
+        # 用小车自己的地图当仿真场地（为空=原来的合成 6m 世界）。
+        # 这些参数不要写进 params.yaml/params_sim.yaml 的 virtual_sim
+        # 具名段，否则 launch 通配 dict 覆盖不了。
+        # 实车场景：二维码贴在 1 号点（dock_1）正东侧的墙上，
+        # 车停在房间中线（y=dock_1 的 y）朝 +x 看板。
+        # 这个房间只有约 1.25 m 宽；走中线时两侧扫描最小约 0.76 m、
+        # 深度 ROI 最小约 0.95 m，都不会触发避障急停。
+        self.declare_parameter('map_yaml', '')
+        self.declare_parameter('map_ppm', 160)
+        self.declare_parameter('map_qr_x', 1.30)
+        self.declare_parameter('map_qr_y', -1.685)
+        self.declare_parameter('map_qr_size', 0.60)
+        self.declare_parameter('map_start_x', 0.22)
+        self.declare_parameter('map_start_y', -1.685)
+        self.declare_parameter('map_start_yaw', 0.0)
+
+        # 俯视全景（网页端看整张地图和小车位置），5 Hz 足够
+        self.declare_parameter('overview_topic', '/sim/overview')
+        self.declare_parameter('overview_rate', 5.0)
+        self.declare_parameter('overview_size', 720)
+
+        asset_name = str(self.get_parameter('qr_asset').value or 'legacy')
+        qr_matrix = QR_ASSETS.get(asset_name)
+        if qr_matrix is None:
+            self.get_logger().warning(
+                '未知 qr_asset=%r，回退 legacy（可选: %s）' % (
+                    asset_name, ', '.join(sorted(QR_ASSETS))))
+            asset_name = 'legacy'
+            qr_matrix = QR_ASSETS['legacy']
+        self.qr_asset_name = asset_name
+
+        map_yaml = str(self.get_parameter('map_yaml').value or '')
+        if map_yaml:
+            map_start = Pose2D(
+                float(self.get_parameter('map_start_x').value),
+                float(self.get_parameter('map_start_y').value),
+                float(self.get_parameter('map_start_yaw').value))
+            map_qr = (float(self.get_parameter('map_qr_x').value),
+                      float(self.get_parameter('map_qr_y').value))
+            park_markers = self._build_park_markers()
+            self.world = World(
+                near=float(self.get_parameter('near').value),
+                far=float(self.get_parameter('far').value),
+                lateral_span=float(self.get_parameter('lateral_span').value),
+                camera_w=int(self.get_parameter('width').value),
+                camera_h=int(self.get_parameter('height').value),
+                qr_matrix=qr_matrix,
+                map_yaml=map_yaml,
+                map_ppm=int(self.get_parameter('map_ppm').value),
+                map_start=map_start,
+                map_qr=map_qr,
+                map_qr_size=float(
+                    self.get_parameter('map_qr_size').value),
+                map_markers=park_markers)
+            start = map_start
+        else:
+            self.world = World(
+                size_m=float(self.get_parameter('size_m').value),
+                ppm=int(self.get_parameter('ppm').value),
+                near=float(self.get_parameter('near').value),
+                far=float(self.get_parameter('far').value),
+                lateral_span=float(self.get_parameter('lateral_span').value),
+                camera_w=int(self.get_parameter('width').value),
+                camera_h=int(self.get_parameter('height').value),
+                qr_matrix=qr_matrix)
+            start = Pose2D(
+                float(self.get_parameter('start_x').value),
+                float(self.get_parameter('start_y').value),
+                float(self.get_parameter('start_yaw').value))
         self.car = SimCar(
             start,
             max_linear=float(self.get_parameter('max_linear').value),
@@ -104,6 +176,9 @@ class VirtualSim(Node):
         self.rays = max(int(self.get_parameter('rays').value), 30)
         self.max_range = float(self.get_parameter('max_range').value)
         self.range_noise = max(float(self.get_parameter('range_noise').value), 0.0)
+        self.overview_rate = max(
+            float(self.get_parameter('overview_rate').value), 0.5)
+        self.overview_size = max(int(self.get_parameter('overview_size').value), 120)
         self.map_frame = str(self.get_parameter('map_frame').value)
         self.odom_frame = str(self.get_parameter('odom_frame').value)
         self.base_frame = str(self.get_parameter('base_frame').value)
@@ -127,6 +202,9 @@ class VirtualSim(Node):
         self.pub_odom = self.create_publisher(
             Odometry, str(self.get_parameter('odom_topic').value), 10)
         self.pub_pose = self.create_publisher(String, '/sim/pose', 10)
+        # 全景用 RELIABLE（默认 QoS），否则 web_video_server 的订阅收不到
+        self.pub_overview = self.create_publisher(
+            Image, str(self.get_parameter('overview_topic').value), 10)
         self.tf = TransformBroadcaster(self)
 
         self.create_subscription(
@@ -138,6 +216,10 @@ class VirtualSim(Node):
             Bool, '/mission/reset', 10)
         self.pub_line_enable = self.create_publisher(
             Bool, '/control/line_enable', 10)
+        # 让 vision_detect 忘记“这个码已经报过”：墙上的码持续可见时
+        # 它不会重发，自动循环就会停在第二轮（实车不会有节点发这个）。
+        self.pub_qr_clear = self.create_publisher(
+            Bool, '/perception/qr_clear', 10)
         self.create_subscription(
             String, '/mission/status', self.on_mission_status, 10)
 
@@ -155,15 +237,74 @@ class VirtualSim(Node):
         self.create_timer(1.0 / self.camera_rate, self.publish_camera)
         self.create_timer(1.0 / self.scan_rate, self.publish_scan)
         self.create_timer(1.0 / self.odom_rate, self.publish_odom)
+        self.create_timer(1.0 / self.overview_rate, self.publish_overview)
         self.create_timer(5.0, self._report_stats)
         self.create_timer(1.0, self._maybe_loop)
 
+        scene = ('地图 %s (%.1fx%.1fm)' % (map_yaml, self.world.width_m,
+                                          self.world.height_m)
+                 if self.world.map_mode else '%.1fm 合成世界' % self.world.size_m)
         self.get_logger().info(
-            '虚拟仿真启动：世界 %.1fm 起点(%.2f, %.2f, %.2f) 相机 %.0fx%.0f@%.0fHz' % (
-                self.world.size_m, start.x, start.y, start.theta,
-                self.world.camera_w, self.world.camera_h, self.camera_rate))
+            '虚拟仿真启动：%s 起点(%.2f, %.2f, %.2f) 相机 %.0fx%.0f@%.0fHz '
+            '二维码板=%s' % (
+                scene, start.x, start.y, start.theta,
+                self.world.camera_w, self.world.camera_h, self.camera_rate,
+                self.qr_asset_name))
 
     # ------------------------------------------------------------------
+    def _build_park_markers(self):
+        """按 park_markers 里的航点名生成地图上的 PARK 码板。
+
+        位置 = 航点坐标 + 沿航点朝向 park_marker_offset 米，
+        与 1 号点下单码的贴法一致（码板在墙前约 0.6 m）：
+        车对准航点朝向时，码板正好落在相机画面中央。
+        """
+        value = str(self.get_parameter('park_markers').value or '')
+        names = [item.strip() for item in value.split(',') if item.strip()]
+        if not names:
+            return []
+        wp_file = os.path.expanduser(
+            str(self.get_parameter('waypoints_file').value or ''))
+        if not wp_file or not os.path.exists(wp_file):
+            self.get_logger().warning(
+                'park_markers 已配置但航点文件不存在：%s' % wp_file)
+            return []
+
+        asset = str(self.get_parameter('park_marker_asset').value or 'park')
+        matrix = QR_ASSETS.get(asset)
+        if matrix is None:
+            self.get_logger().warning(
+                '未知 park_marker_asset=%r，回退 legacy' % asset)
+            matrix = QR_ASSETS['legacy']
+        offset = float(self.get_parameter('park_marker_offset').value)
+        size = float(self.get_parameter('park_marker_size').value)
+
+        try:
+            import yaml
+            with open(wp_file, 'r', encoding='utf-8') as handle:
+                data = yaml.safe_load(handle) or {}
+        except Exception as exc:
+            self.get_logger().warning('航点文件解析失败：%s' % exc)
+            return []
+        waypoints = data.get('waypoints') or {}
+
+        markers = []
+        for name in names:
+            item = waypoints.get(name)
+            if not isinstance(item, dict):
+                self.get_logger().warning('航点里没有 %s，跳过泊车码板' % name)
+                continue
+            x = float(item.get('x', 0.0))
+            y = float(item.get('y', 0.0))
+            yaw = float(item.get('yaw', 0.0))
+            mx = x + math.cos(yaw) * offset
+            my = y + math.sin(yaw) * offset
+            markers.append((mx, my, size, matrix, 'PARK'))
+            self.get_logger().info(
+                '泊车码板 %s：航点(%.2f, %.2f, %.2f) -> 码板(%.2f, %.2f)' % (
+                    name, x, y, yaw, mx, my))
+        return markers
+
     def on_cmd(self, msg):
         self._cmd = (float(msg.linear.x), float(msg.angular.z))
 
@@ -201,6 +342,7 @@ class VirtualSim(Node):
         self._done_since = None
         self.on_reset(Bool(data=True))
         self.pub_mission_reset.publish(Bool(data=True))
+        self.pub_qr_clear.publish(Bool(data=True))
         self._loop_line_at = now + 1.5
         self.get_logger().info('auto_loop：任务已结束，复位后重新跑一轮')
 
@@ -290,6 +432,20 @@ class VirtualSim(Node):
         ms = lambda a, b: (b - a) * 1000.0
         self._cam_parts = (ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4),
                            ms(t4, t5), ms(t5, t6), ms(t6, t7))
+
+    def publish_overview(self):
+        """俯视全景：整张地图 + 橙色车体 + 蓝色相机视野。"""
+        frame = self.world.render_overview(
+            self.car.pose, size=self.overview_size)
+        msg = Image()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self.map_frame
+        msg.height, msg.width = frame.shape[:2]
+        msg.encoding = 'rgb8'
+        msg.is_bigendian = 0
+        msg.step = msg.width * 3
+        msg.data = array.array('B', frame.tobytes())
+        self.pub_overview.publish(msg)
 
     def publish_scan(self):
         self._stats['scan'] += 1

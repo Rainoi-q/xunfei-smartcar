@@ -136,6 +136,11 @@ class VisionDetect(Node):
 
         self.create_subscription(
             Image, self.image_topic, self.on_image, qos_profile_sensor_data)
+        # 仿真 auto_loop 复位时清掉“同一码只报一次”的锁存：
+        # 墙上的码一直可见时 pyzbar 每帧都解得到，锁存永不过期，
+        # 自动循环就会停在第二轮。实车没有节点发布这个话题，行为不变。
+        self.create_subscription(
+            Bool, '/perception/qr_clear', self.on_qr_clear, 10)
 
         self.create_timer(1.0 / self.process_rate, self.process)
 
@@ -162,6 +167,14 @@ class VisionDetect(Node):
         self._latest_frame = frame
         self._latest_stamp = msg.header.stamp
         self._frame_h, self._frame_w = frame.shape[:2]
+
+    def on_qr_clear(self, msg):
+        """清掉二维码去重锁存（仿真 auto_loop 复位用）。"""
+        if not bool(msg.data):
+            return
+        self._last_qr_text = None
+        self._last_qr_time = 0.0
+        self.pub_qr_valid.publish(Bool(data=False))
 
     def process(self):
         frame = self._latest_frame

@@ -11,17 +11,20 @@
 
 parking:
   ros__parameters:
-    # 正交视角下二维码高度占比不随距离变化，仿真改走深度测距
+    # 正交视角下二维码高度占比不随距离变化，仿真改走深度测距。
+    # dock_1 旁房间进深有限，1.0 m 会“起步即到位”，
+    # 改 0.6 m 留出约 0.5 m 的可视接近行程。
     auto_enable: false
     target_height_ratio: 2.0
-    target_distance: 1.0
+    target_distance: 0.6
     approach_speed: 0.18
     timeout: 45.0
 
-mission_manager:
-  ros__parameters:
-    # 仿真没有 nav2：二维码下单后直接进入泊车
-    skip_navigation: true
+# 注意：mission_manager.skip_navigation 不在这里写。
+# 合成小世界（无 nav2、无 sim_nav）需要 true，地图仿真跑 sim_nav 需要
+# false；而具名段永远压过 launch 的通配传参，没法在 launch 里二选一。
+# 所以 true 拆到 params_sim_skipnav.yaml，只由 sim.launch.py 在
+# sim_map 为空时加载（见该文件与 launch 注释）。
 
 virtual_sim:
   ros__parameters:

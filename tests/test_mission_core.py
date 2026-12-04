@@ -5,7 +5,8 @@ import math
 import pytest
 
 from mission_manager.core import (DOCKING, DONE, FAILED, IDLE, NAVIGATING,
-                                  MissionMachine)
+                                  READY_STATES, LegQueue, MissionMachine,
+                                  is_url_like, parse_qr_destination)
 from waypoint_nav.core import (Waypoint, load_config, quaternion_to_yaw,
                                resolve_route, yaw_to_quaternion)
 
@@ -176,4 +177,114 @@ def test_mission_restart_after_failure():
     machine.start('a', 'a', {}, 0.0)
     machine.nav_done(False, 1.0)
     assert machine.start('b', 'b', {}, 2.0)
+    assert machine.state == NAVIGATING
+
+
+def test_ready_states_contains_restartable_states():
+    assert set(READY_STATES) == {IDLE, DONE, FAILED}
+    machine = MissionMachine()
+    machine.start('a', 'a', {}, 0.0)
+    assert machine.state not in READY_STATES
+    machine.nav_done(True, 1.0)
+    assert machine.state not in READY_STATES
+
+
+# ----------------------------------------------------------------------
+# URL 二维码守卫 + 多段加工点
+# ----------------------------------------------------------------------
+def test_is_url_like():
+    assert is_url_like('http://192.168.0.100:3000/api/food')
+    assert is_url_like('https://example.com/x')
+    assert not is_url_like('door_3')
+    assert not is_url_like('http door')
+    assert not is_url_like('ftp://host/file')
+    assert not is_url_like('http:///nohost')
+    assert not is_url_like('')
+
+
+def test_parse_qr_destination_legacy_json():
+    destination, order, ignored = parse_qr_destination(
+        '{"destination": "door_3", "order_id": "A03"}')
+    assert destination == 'door_3'
+    assert order['order_id'] == 'A03'
+    assert ignored is False
+
+
+def test_parse_qr_destination_plain_text():
+    destination, order, ignored = parse_qr_destination('door_3')
+    assert destination == 'door_3'
+    assert order == {'raw': 'door_3'}
+    assert ignored is False
+
+
+def test_parse_qr_destination_wrapped_url():
+    url = 'http://192.168.0.100:3000/api/food'
+    destination, _order, ignored = parse_qr_destination(
+        '{"raw": "%s"}' % url)
+    assert destination == ''
+    assert ignored is True
+
+
+def test_parse_qr_destination_plain_url():
+    destination, _order, ignored = parse_qr_destination(
+        'http://192.168.0.100:3000/api/daily')
+    assert destination == ''
+    assert ignored is True
+
+
+def test_parse_qr_destination_url_in_destination_field():
+    destination, _order, ignored = parse_qr_destination(
+        '{"destination": "http://host:3000/api/food"}')
+    assert destination == ''
+    assert ignored is True
+
+
+def test_parse_qr_destination_empty():
+    assert parse_qr_destination('') == ('', {}, False)
+    assert parse_qr_destination(None) == ('', {}, False)
+
+
+def test_leg_queue_single():
+    queue = LegQueue(['food_point'])
+    assert len(queue) == 1
+    assert queue.current() == 'food_point'
+    assert queue.position() == 1
+    assert queue.remaining() == 1
+    assert queue.advance() is False
+    assert queue.current() == ''
+    assert queue.remaining() == 0
+
+
+def test_leg_queue_multi_advances():
+    queue = LegQueue(['food', 'daily', 'electronics'])
+    assert queue.current() == 'food'
+    assert queue.advance() is True
+    assert queue.current() == 'daily'
+    assert queue.position() == 2
+    assert queue.advance() is True
+    assert queue.current() == 'electronics'
+    assert queue.advance() is False
+    assert queue.remaining() == 0
+    assert queue.position() == 3
+
+
+def test_leg_queue_reset_and_filter():
+    queue = LegQueue([' a ', '', None, 'b'])
+    assert len(queue) == 2
+    queue.reset()
+    assert len(queue) == 0 and queue.current() == ''
+    queue.reset(['c'])
+    assert queue.current() == 'c'
+
+
+def test_multi_leg_mission_sequence():
+    """每段跑完后 mission 仍可从 DONE 再次 start。"""
+    machine = MissionMachine()
+    legs = LegQueue(['food', 'daily'])
+    assert machine.start(legs.current(), legs.current(), {}, 0.0)
+    machine.nav_done(True, 1.0)
+    machine.parked(True, 2.0)
+    assert machine.state == DONE
+    assert legs.advance() is True
+    assert machine.start(legs.current(), legs.current(), {}, 3.0)
     assert machine.state == NAVIGATING

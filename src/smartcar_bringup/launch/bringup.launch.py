@@ -15,6 +15,8 @@
     ros2 launch smartcar_bringup bringup.launch.py
     ros2 launch smartcar_bringup bringup.launch.py enable_ocr:=false
     ros2 launch smartcar_bringup bringup.launch.py start_web_video:=true
+    # URL 二维码 + 车上物品查询服务（3000 端口）
+    ros2 launch smartcar_bringup bringup.launch.py start_qr_server:=true
 
 启动后：
     # 看 HUD（需要 web_video_server 与上面话题都在线）
@@ -25,9 +27,10 @@
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import (
+    LaunchConfiguration, PathJoinSubstitution)
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -36,6 +39,7 @@ def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
     waypoints_file = LaunchConfiguration('waypoints_file')
     destinations_file = LaunchConfiguration('destinations_file')
+    qr_order_file = LaunchConfiguration('qr_order_file')
 
     enable_line = LaunchConfiguration('enable_line')
     enable_parking = LaunchConfiguration('enable_parking')
@@ -43,6 +47,9 @@ def generate_launch_description():
     enable_lighting = LaunchConfiguration('enable_lighting')
     enable_hud = LaunchConfiguration('enable_hud')
     enable_mission = LaunchConfiguration('enable_mission')
+    enable_qr_order = LaunchConfiguration('enable_qr_order')
+    start_qr_server = LaunchConfiguration('start_qr_server')
+    qr_server_port = LaunchConfiguration('qr_server_port')
     start_web_video = LaunchConfiguration('start_web_video')
     web_video_port = LaunchConfiguration('web_video_port')
 
@@ -62,6 +69,10 @@ def generate_launch_description():
             'destinations_file', default_value=PathJoinSubstitution(
                 [config_dir, 'destinations.yaml']),
             description='二维码 destination → 路线名 的别名表'),
+        DeclareLaunchArgument(
+            'qr_order_file', default_value=PathJoinSubstitution(
+                [config_dir, 'qr_order.yaml']),
+            description='URL 二维码：类别/物品 → 加工点路线映射'),
         DeclareLaunchArgument('enable_line', default_value='true',
                               description='巡线控制'),
         DeclareLaunchArgument('enable_parking', default_value='true',
@@ -74,6 +85,12 @@ def generate_launch_description():
                               description='HUD 可视化'),
         DeclareLaunchArgument('enable_mission', default_value='true',
                               description='任务状态机'),
+        DeclareLaunchArgument('enable_qr_order', default_value='true',
+                              description='URL 二维码查网站下单'),
+        DeclareLaunchArgument('start_qr_server', default_value='false',
+                              description='顺便启动车上的物品查询服务(3000)'),
+        DeclareLaunchArgument('qr_server_port', default_value='3000',
+                              description='物品查询服务端口'),
         DeclareLaunchArgument('start_web_video', default_value='false',
                               description='顺便启动 web_video_server'),
         DeclareLaunchArgument('web_video_port', default_value='8080',
@@ -125,6 +142,23 @@ def generate_launch_description():
                  'skip_navigation': False,
              }],
              condition=IfCondition(enable_mission)),
+        # URL 二维码：查网站 → 类别映射加工点 → /mission/order
+        # config_file 不进 params.yaml 具名段，这里用 launch dict 传入
+        Node(package='qr_order_resolver', executable='order_node',
+             name='qr_order_resolver', output='screen',
+             parameters=[params_file, {'config_file': qr_order_file}],
+             condition=IfCondition(enable_qr_order)),
+        # 车上的物品查询服务（与电脑端 Node 网站同协议）。
+        # 用 python3 -m 而不是 FindExecutable：ROS 包可执行文件不在 PATH 上。
+        ExecuteProcess(
+            cmd=['python3', '-m', 'qr_order_resolver.item_server',
+                 '--host', '0.0.0.0',
+                 '--port', qr_server_port,
+                 '--data-file', PathJoinSubstitution(
+                     [FindPackageShare('qr_order_resolver'),
+                      'data', 'items.json'])],
+            output='screen',
+            condition=IfCondition(start_qr_server)),
     ]
 
     # 交互：HUD + 可选网页视频
