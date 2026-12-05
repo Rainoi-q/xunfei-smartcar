@@ -3,6 +3,7 @@
 订阅：
     /scan                       sensor_msgs/LaserScan
     /camera/depth/image_raw     sensor_msgs/Image（可选，Astra 深度）
+    /control/nav_active         std_msgs/Bool  导航阶段（nav2 接管 /cmd_vel）
 
 发布：
     /control/avoid_scale        std_msgs/Float32   巡线速度缩放 0~1
@@ -50,6 +51,9 @@ class ObstacleAvoider(Node):
         self.declare_parameter('side_half_deg', 75.0)
         self.declare_parameter('stop_distance', 0.35)
         self.declare_parameter('slow_distance', 0.85)
+        # 导航阶段由 nav2 负责绕障，硬急停只留最后一道保险；
+        # 阈值必须明显小于巡线，否则一靠近锥桶就停死、nav2 无法重规划。
+        self.declare_parameter('nav_stop_distance', 0.18)
         self.declare_parameter('min_valid', 0.05)
         self.declare_parameter('max_valid', 8.0)
         self.declare_parameter('min_scale', 0.15)
@@ -62,6 +66,7 @@ class ObstacleAvoider(Node):
         self.declare_parameter('depth_y_max', 0.65)
         self.declare_parameter('depth_stop_distance', 0.20)
         self.declare_parameter('depth_slow_distance', 0.50)
+        self.declare_parameter('nav_depth_stop_distance', 0.12)
 
         self.declare_parameter('scan_timeout', 0.6)
         self.declare_parameter('depth_timeout', 0.6)
@@ -76,6 +81,8 @@ class ObstacleAvoider(Node):
         self.side_half = float(self.get_parameter('side_half_deg').value)
         self.stop_distance = float(self.get_parameter('stop_distance').value)
         self.slow_distance = float(self.get_parameter('slow_distance').value)
+        self.nav_stop = float(
+            self.get_parameter('nav_stop_distance').value)
         self.min_valid = float(self.get_parameter('min_valid').value)
         self.max_valid = float(self.get_parameter('max_valid').value)
         self.min_scale = float(self.get_parameter('min_scale').value)
@@ -85,6 +92,8 @@ class ObstacleAvoider(Node):
             self.get_parameter('depth_stop_distance').value)
         self.depth_slow = float(
             self.get_parameter('depth_slow_distance').value)
+        self.nav_depth_stop = float(
+            self.get_parameter('nav_depth_stop_distance').value)
         self.scan_timeout = float(self.get_parameter('scan_timeout').value)
         self.depth_timeout = float(self.get_parameter('depth_timeout').value)
         self.stop_hold = float(self.get_parameter('stop_hold_sec').value)
@@ -99,6 +108,7 @@ class ObstacleAvoider(Node):
         self._hold_until = 0.0
         self._last_state = CLEAR
         self._last_log = 0.0
+        self._nav_active = False
 
         self.pub_scale = self.create_publisher(
             Float32, '/control/avoid_scale', 10)
@@ -119,19 +129,32 @@ class ObstacleAvoider(Node):
             self.create_subscription(
                 Image, str(self.get_parameter('depth_topic').value),
                 self.on_depth, qos_profile_sensor_data)
+        self.create_subscription(
+            Bool, '/control/nav_active', self.on_nav_active, 10)
 
         rate = max(float(self.get_parameter('rate').value), 1.0)
         self.create_timer(1.0 / rate, self.tick)
 
         self.get_logger().info(
-            '避障启动：雷达=%s 深度=%s 停车阈值=%.2fm 减速阈值=%.2fm' % (
+            '避障启动：雷达=%s 深度=%s 巡线停车=%.2fm 导航停车=%.2fm' % (
                 self.enable_scan, self.enable_depth,
-                self.stop_distance, self.slow_distance))
+                self.stop_distance, self.nav_stop))
 
     # ------------------------------------------------------------------
     def on_scan(self, msg):
         self._scan = msg
         self._scan_time = time.monotonic()
+
+    def on_nav_active(self, msg):
+        """导航阶段让 nav2 主导绕障，只保留近距硬急停。"""
+        active = bool(msg.data)
+        if active == self._nav_active:
+            return
+        self._nav_active = active
+        self.get_logger().info(
+            '避障 %s：停车阈值 %.2fm' % (
+                '进入导航模式（nav2 绕障）' if active else '退出导航模式',
+                self.nav_stop if active else self.stop_distance))
 
     def on_depth(self, msg):
         try:
@@ -155,6 +178,10 @@ class ObstacleAvoider(Node):
         scan_decision = None
         depth_distance = math.inf
         source = 'none'
+        # 导航中放宽硬急停，把绕障交给 nav2；巡线时保持保守阈值。
+        scan_stop = self.nav_stop if self._nav_active else self.stop_distance
+        depth_stop = (
+            self.nav_depth_stop if self._nav_active else self.depth_stop)
 
         if (self.enable_scan and self._scan is not None
                 and now - self._scan_time <= self.scan_timeout):
@@ -164,7 +191,7 @@ class ObstacleAvoider(Node):
                 self._scan.angle_increment,
                 forward_half_deg=self.forward_half,
                 side_half_deg=self.side_half,
-                stop_distance=self.stop_distance,
+                stop_distance=scan_stop,
                 slow_distance=self.slow_distance,
                 min_valid=self.min_valid,
                 max_valid=self.max_valid,
@@ -200,7 +227,7 @@ class ObstacleAvoider(Node):
 
         if math.isfinite(depth_distance):
             depth_state, depth_scale = state_for(
-                depth_distance, self.depth_stop, self.depth_slow,
+                depth_distance, depth_stop, self.depth_slow,
                 min_scale=self.min_scale)
             if _severity(depth_state) > _severity(state):
                 state = depth_state
@@ -243,6 +270,8 @@ class ObstacleAvoider(Node):
             'scale': round(float(scale), 3),
             'bias': round(float(bias if state == SLOW else 0.0), 3),
             'source': source,
+            'nav_active': self._nav_active,
+            'stop_distance': round(scan_stop, 3),
             'scan_age': round(now - self._scan_time, 2) if self._scan_time else -1.0,
             'depth_age': round(now - self._depth_time, 2) if self._depth_time else -1.0,
         }

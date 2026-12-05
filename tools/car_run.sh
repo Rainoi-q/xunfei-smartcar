@@ -21,7 +21,8 @@
 # 注意：不要开 set -u，ROS 的 setup.bash 会引用未定义变量，开了会直接退出
 WS="$HOME/smartcar_ws"
 MAP_YAML="$HOME/wheeltec_ros2/install/wheeltec_nav2/share/wheeltec_nav2/map/WHEELTEC.yaml"
-NAV_PARAMS="$HOME/wheeltec_ros2/install/wheeltec_nav2/share/wheeltec_nav2/param/wheeltec_params/param_mini_mec.yaml"
+# 锥区低速：NAV_PARAMS=/tmp/nav2_cone.yaml bash tools/car_run.sh nav
+NAV_PARAMS="${NAV_PARAMS:-$HOME/wheeltec_ros2/install/wheeltec_nav2/share/wheeltec_nav2/param/wheeltec_params/param_mini_mec.yaml}"
 
 source /opt/ros/humble/setup.bash 2>/dev/null
 source "$HOME/wheeltec_ros2/install/setup.bash" 2>/dev/null

@@ -147,8 +147,11 @@ obstacle_avoider:
     depth_scale: 0.0           # 0=按编码自动（16UC1→mm，32FC1→m）
     forward_half_deg: 30.0
     side_half_deg: 75.0
+    # 巡线：靠近就急停（保守）
     stop_distance: 0.35
     slow_distance: 0.85
+    # 导航：绕过锥桶交给 nav2，只保留近距硬急停
+    nav_stop_distance: 0.18
     min_valid: 0.05
     max_valid: 8.0
     min_scale: 0.15
@@ -161,6 +164,7 @@ obstacle_avoider:
     depth_y_max: 0.65
     depth_stop_distance: 0.20
     depth_slow_distance: 0.50
+    nav_depth_stop_distance: 0.12
     scan_timeout: 0.6
     depth_timeout: 0.6
     stop_hold_sec: 0.5

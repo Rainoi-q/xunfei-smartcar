@@ -124,6 +124,19 @@ def test_scan_stops_for_close_obstacle():
     assert decision.scale == 0.0
 
 
+def test_nav_threshold_lets_nav2_pass_cone():
+    # 0.30 m 的锥桶：巡线阈值 0.35 急停；导航阈值 0.18 放行给 nav2 绕行
+    ranges = _ranges(10.0)
+    ranges[_index(0.0)] = 0.30
+    line = evaluate_scan(ranges, ANGLE_MIN, INCREMENT,
+                         stop_distance=0.35, slow_distance=0.85)
+    nav = evaluate_scan(ranges, ANGLE_MIN, INCREMENT,
+                        stop_distance=0.18, slow_distance=0.85)
+    assert line.state == STOP
+    assert nav.state == SLOW
+    assert nav.scale > 0.0
+
+
 def test_scan_slow_and_bias_towards_open_side():
     ranges = _ranges(10.0)
     for deg in range(-20, 21, 2):
