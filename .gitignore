@@ -39,3 +39,7 @@ media/
 
 # 临时抓帧（排障产物）
 out/grab_*.png
+out/hud*.jpg
+out/map/
+out/seq/
+out/qr_*_scene.png

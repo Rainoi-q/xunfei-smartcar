@@ -40,19 +40,29 @@ vision_detect:
     process_rate: 10.0
     debug: true
 
-    # 巡线：白底黑线用 invert=false；黑底白线改 true
+    # 巡线模式：single=单线（白底黑线）；dual_white=蓝底白线左右各一条，
+    # 取两线中点让车保持在两条线之间（比赛最后一段）。
+    line_mode: dual_white
+    # single 模式的参数
     threshold: 100
     invert: false
-    roi_top: 0.60
     use_hsv: false             # 彩色赛道线时改 true，并调 hsv_low/high
     hsv_low: [0, 0, 0]
     hsv_high: [180, 255, 80]
+    roi_top: 0.60
     num_bands: 10
     band_height_px: 12
     min_line_pixels: 300
     max_slope: 1.5
     max_run_width_ratio: 0.20  # 单带最宽 run 占画宽比例，超过当人物/影子丢弃
     min_bands: 3               # 至少 3 条横带都有线才算数，防单块黑斑触发
+    # dual_white 模式：白线低饱和高亮，蓝底饱和度高
+    white_s_max: 90
+    white_v_min: 140
+    dual_min_gap_ratio: 0.12   # 两线间距下限（占画宽）
+    dual_max_gap_ratio: 0.95   # 两线间距上限
+    dual_max_run_width_ratio: 0.15
+    dual_single_side: true     # 只剩一条线时用记住的线距推算中线
 
     # 二维码：一条码需包含这些字段才算有效
     qr_interval: 0.5
@@ -133,7 +143,9 @@ line_follower:
     integral_limit: 1.0
     control_rate: 20.0
     output_topic: /cmd_vel_line
-    enable: true
+    # 上电默认关闭：等 /control/line_enable（任务在 5 号点之后发 true，
+    # car_run.sh line 模式显式发 true），避免启动瞬间按画面噪声动起来。
+    enable: false
 
 # ======================================================================
 # ⑪ 避障：雷达 + 深度
@@ -233,6 +245,15 @@ mission_manager:
     mission_timeout: 240.0
     status_rate: 1.0
     skip_navigation: false
+    # 巡线默认不开：比赛流程先 nav2 走到 5 号点，最后才开巡线
+    initial_line_enable: false
+    # ---- 比赛流程（/mission/start 发 "run"）----
+    run_start_point: dock_1     # 1 号点（墙上有二维码）
+    run_final_point: dock_5     # 5 号点（停车等 5s 后巡线）
+    run_dock_hold_sec: 5.0      # 加工区泊车/停靠 5s
+    run_final_hold_sec: 5.0     # 5 号点等待 5s
+    run_wait_qr_timeout: 90.0   # 1 号点等码超时
+    run_timeout: 360.0          # 扫码→5 号点总超时
 
 # ======================================================================
 # URL 二维码订单解析（扫码 → 查网站 → 加工点）

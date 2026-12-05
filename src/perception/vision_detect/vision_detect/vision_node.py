@@ -21,6 +21,7 @@
 参数全部来自 smartcar_bringup/config/params.yaml 的 vision_detect 段。
 """
 
+import math
 import time
 
 import cv2
@@ -32,7 +33,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Float32, String
 
-from vision_detect.core import LineTracker, parse_qr_payload
+from vision_detect.core import (DualLineTracker, LineTracker,
+                                parse_qr_payload)
 
 try:
     from pyzbar import pyzbar
@@ -56,6 +58,9 @@ class VisionDetect(Node):
         self.declare_parameter('debug', True)
 
         # ---------------- 巡线 ----------------
+        # single=单线（白底黑线）；dual_white=蓝底白线，左右各一条，
+        # 取两线中点保持居中。
+        self.declare_parameter('line_mode', 'single')
         self.declare_parameter('threshold', 100)
         self.declare_parameter('invert', False)       # False=白底黑线
         self.declare_parameter('roi_top', 0.60)
@@ -69,6 +74,15 @@ class VisionDetect(Node):
         # 防“追人”：一条线每带都细，腿/背包/影子是宽带
         self.declare_parameter('max_run_width_ratio', 0.20)
         self.declare_parameter('min_bands', 3)
+        # 蓝底白线：白线低饱和、高亮度；蓝底饱和度高
+        self.declare_parameter('white_s_max', 90)
+        self.declare_parameter('white_v_min', 140)
+        # 两线间距（占画宽比例），防止把两段白墙/反光当成走廊
+        self.declare_parameter('dual_min_gap_ratio', 0.12)
+        self.declare_parameter('dual_max_gap_ratio', 0.95)
+        self.declare_parameter('dual_max_run_width_ratio', 0.15)
+        # 只看到一条线时，用记住的线距推算中线（不压线）
+        self.declare_parameter('dual_single_side', True)
 
         # ---------------- 二维码 ----------------
         self.declare_parameter('qr_interval', 0.5)
@@ -88,6 +102,7 @@ class VisionDetect(Node):
         self.process_rate = max(float(self.get_parameter('process_rate').value), 1.0)
         self.debug = bool(self.get_parameter('debug').value)
 
+        self.line_mode = str(self.get_parameter('line_mode').value).lower()
         self.threshold = int(self.get_parameter('threshold').value)
         self.invert = bool(self.get_parameter('invert').value)
         self.roi_top = min(max(float(self.get_parameter('roi_top').value), 0.0), 0.95)
@@ -95,6 +110,11 @@ class VisionDetect(Node):
         self.hsv_low = np.array(self.get_parameter('hsv_low').value, dtype=np.uint8)
         self.hsv_high = np.array(self.get_parameter('hsv_high').value, dtype=np.uint8)
         self.min_line_pixels = int(self.get_parameter('min_line_pixels').value)
+        self.white_s_max = int(self.get_parameter('white_s_max').value)
+        self.white_v_min = int(self.get_parameter('white_v_min').value)
+        self.white_low = np.array([0, 0, self.white_v_min], dtype=np.uint8)
+        self.white_high = np.array(
+            [180, self.white_s_max, 255], dtype=np.uint8)
 
         self.qr_interval = max(float(self.get_parameter('qr_interval').value), 0.0)
         self.qr_retry_angles = [
@@ -122,6 +142,24 @@ class VisionDetect(Node):
             max_run_width_ratio=float(
                 self.get_parameter('max_run_width_ratio').value),
             min_bands=int(self.get_parameter('min_bands').value))
+        self.dual_tracker = DualLineTracker(
+            num_bands=int(self.get_parameter('num_bands').value),
+            band_height_px=int(self.get_parameter('band_height_px').value),
+            min_pixels=self.min_line_pixels,
+            max_slope=float(self.get_parameter('max_slope').value),
+            max_run_width_ratio=float(
+                self.get_parameter('dual_max_run_width_ratio').value),
+            min_bands=int(self.get_parameter('min_bands').value),
+            min_gap_ratio=float(
+                self.get_parameter('dual_min_gap_ratio').value),
+            max_gap_ratio=float(
+                self.get_parameter('dual_max_gap_ratio').value),
+            single_side=bool(
+                self.get_parameter('dual_single_side').value))
+        if self.line_mode not in ('single', 'dual_white'):
+            self.get_logger().warning(
+                '未知 line_mode=%s，回退 single' % self.line_mode)
+            self.line_mode = 'single'
 
         self._last_qr_text = None
         self._last_qr_seen = 0.0
@@ -150,9 +188,10 @@ class VisionDetect(Node):
                 'sudo apt install -y python3-pyzbar libzbar0')
 
         self.get_logger().info(
-            '视觉感知启动：图像=%s 处理=%.1fHz 巡线=%s 二维码=%s' % (
+            '视觉感知启动：图像=%s 处理=%.1fHz 巡线=%s(%s) 二维码=%s' % (
                 self.image_topic, self.process_rate,
-                self.line_enable, self.qr_enable and HAS_PYZBAR))
+                self.line_enable, self.line_mode,
+                self.qr_enable and HAS_PYZBAR))
 
     # ------------------------------------------------------------------
     # 回调
@@ -190,7 +229,10 @@ class VisionDetect(Node):
         try:
             if self.line_enable:
                 mask, roi_top_px = self._build_mask(frame)
-                result = self.tracker.extract(mask)
+                if self.line_mode == 'dual_white':
+                    result = self.dual_tracker.extract(mask)
+                else:
+                    result = self.tracker.extract(mask)
                 self.pub_line.publish(Float32(data=float(result.offset)))
 
             if self.qr_enable and HAS_PYZBAR:
@@ -214,7 +256,11 @@ class VisionDetect(Node):
         top = min(int(height * self.roi_top), max(0, height - 10))
         roi = frame[top:height, :]
 
-        if self.use_hsv:
+        if self.line_mode == 'dual_white':
+            # 白线：低饱和 + 高亮度；蓝底饱和度高，会被排除
+            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+            mask = cv2.inRange(hsv, self.white_low, self.white_high)
+        elif self.use_hsv:
             hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
             mask = cv2.inRange(hsv, self.hsv_low, self.hsv_high)
         else:
@@ -323,8 +369,13 @@ class VisionDetect(Node):
                 cv2.line(canvas, pts[-1], pts[0], (0, 255, 0), 2)
             bx = int(result.bottom_x)
             cv2.circle(canvas, (bx, height - 12), 10, (0, 255, 0), -1)
+            text = 'off %.2f slope %.2f' % (result.offset, result.slope)
+            if self.line_mode == 'dual_white':
+                gap = getattr(result, 'gap_px', math.nan)
+                side = getattr(result, 'fallback_side', '') or 'both'
+                text = 'off %.2f gap %.0f %s' % (result.offset, gap, side)
             cv2.putText(
-                canvas, 'off %.2f slope %.2f' % (result.offset, result.slope),
+                canvas, text,
                 (10, roi_top_px + 28), cv2.FONT_HERSHEY_SIMPLEX,
                 0.65, (0, 255, 0), 2)
         elif result is not None:

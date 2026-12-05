@@ -11,6 +11,8 @@
 #   bash ~/smartcar_ws/tools/car_run.sh record door_3 # 把车当前位置录成航点 door_3
 #   bash ~/smartcar_ws/tools/car_run.sh url http://192.168.0.100:3000/api/food
 #                                                # 不拿实物码，模拟扫到 URL 码
+#   bash ~/smartcar_ws/tools/car_run.sh run       # 比赛流程：起点→1号点→墙码
+#                                                # →加工区停5s→5号点等5s→巡线
 #   bash ~/smartcar_ws/tools/car_run.sh stop      # 全停
 #
 # 为什么录航点要用 navonly：仲裁器 idle 时也会 20Hz 发零速，会跟遥控抢 /cmd_vel。
@@ -21,7 +23,12 @@
 # 注意：不要开 set -u，ROS 的 setup.bash 会引用未定义变量，开了会直接退出
 WS="$HOME/smartcar_ws"
 MAP_YAML="$HOME/wheeltec_ros2/install/wheeltec_nav2/share/wheeltec_nav2/map/WHEELTEC.yaml"
-# 锥区低速：NAV_PARAMS=/tmp/nav2_cone.yaml bash tools/car_run.sh nav
+# 场地参数（AMCL 自动定位到起点 + 过滤雷达 + 全局只用静态地图 + 0.3 m/s）：
+#   python3 tools/make_cone_nav2_params.py <原参数> /tmp/nav2_field.yaml \
+#       --vx-max 0.3 --scan-topic /scan_filtered --global-obstacle-layer off \
+#       --initial-pose -0.777 -2.187 -170.1
+#   NAV_PARAMS=/tmp/nav2_field.yaml bash tools/car_run.sh navonly
+# 不指定时用厂家原参数（注意：原参数订 /scan，起点贴墙时可能规划失败）
 NAV_PARAMS="${NAV_PARAMS:-$HOME/wheeltec_ros2/install/wheeltec_nav2/share/wheeltec_nav2/param/wheeltec_params/param_mini_mec.yaml}"
 
 source /opt/ros/humble/setup.bash 2>/dev/null
@@ -62,10 +69,18 @@ start_color() {
 }
 
 start_bringup() {
-    say "启动比赛上层：感知/巡线/避障/任务/HUD/网页/物品查询服务（等 20s）…"
+    say "启动比赛上层：感知/巡线/避障/任务/HUD/网页（等 20s）…"
+    # 3000 端口的物品查询服务由 systemd qr-item-server 常驻，别再起第二个
     nohup ros2 launch smartcar_bringup bringup.launch.py start_web_video:=true \
-        start_qr_server:=true > /tmp/car_bringup.log 2>&1 &
+        start_qr_server:=false > /tmp/car_bringup.log 2>&1 &
     sleep 20
+}
+
+start_scan_filter() {
+    say "启动雷达过滤 /scan -> /scan_filtered（等 2s）…"
+    nohup ros2 run scan_filter scan_filter_node \
+        > /tmp/car_scan_filter.log 2>&1 &
+    sleep 2
 }
 
 start_nav2() {
@@ -90,6 +105,10 @@ case "${1:-}" in
         start_color
         start_bringup
         show_url
+        # 巡线默认关闭（避免一上电就动），单跑巡线时显式打开
+        say "单独巡线模式：打开巡线输出…"
+        timeout 8 ros2 topic pub -r 2 -t 3 /control/line_enable \
+            std_msgs/msg/Bool "{data: true}" > /dev/null 2>&1
         say "巡线就绪。发任务： ros2 topic pub --once /mission/start std_msgs/msg/String '{data: door_3}'"
         say "URL 码：      bash $0 url http://192.168.0.100:3000/api/food"
         ;;
@@ -97,8 +116,9 @@ case "${1:-}" in
         stop_all
         start_sensors
         start_color
+        start_scan_filter
         start_nav2
-        say "nav2 就绪（无仲裁器，可以遥控），车停在建图起点就发： bash $0 pose 0 0 0"
+        say "nav2 就绪（无仲裁器，可以遥控）。用厂家原参数时车停在建图起点就发： bash $0 pose 0 0 0"
         ;;
     upper)
         start_bringup
@@ -110,10 +130,11 @@ case "${1:-}" in
         stop_all
         start_sensors
         start_color
+        start_scan_filter
         start_bringup
         start_nav2
         show_url
-        say "nav2 就绪。若车停在建图起点： bash $0 pose 0 0 0"
+        say "nav2 就绪。用厂家原参数时若车停在建图起点： bash $0 pose 0 0 0"
         ;;
     map)
         stop_all
@@ -184,10 +205,20 @@ EOT
         fi
         python3 "$WS/tools/publish_qr_url.py" --url "$url"
         ;;
+    run)
+        say "复位并发起比赛流程（起点→1号点→扫码→加工区停5s→5号点等5s→巡线）…"
+        timeout 8 ros2 topic pub -r 2 -t 3 /mission/reset \
+            std_msgs/msg/Bool "{data: true}" > /dev/null 2>&1
+        sleep 1
+        timeout 8 ros2 topic pub -r 2 -t 3 /mission/start \
+            std_msgs/msg/String "{data: run}" > /dev/null 2>&1
+        say "已发起。状态： ros2 topic echo /mission/status"
+        say "中途停车：   bash $0 stop"
+        ;;
     stop)
         stop_all
         ;;
     *)
-        sed -n '4,17p' "$0"
+        sed -n '4,16p' "$0"
         ;;
 esac

@@ -34,6 +34,8 @@ except ImportError:
     yaml = None
 
 READY_STATES = core.READY_STATES
+# 比赛流程里车先开到 1 号点再扫码：这两个状态必须接受二维码下单
+ACCEPT_STATES = READY_STATES + ('NAV_POINT1', 'WAIT_QR')
 
 
 # ----------------------------------------------------------------------
@@ -224,7 +226,7 @@ class OrderNode(Node):
         if url is None:
             return  # 旧 JSON 码由 mission_manager 的 on_qr 处理
 
-        if self._mission_state not in READY_STATES \
+        if self._mission_state not in ACCEPT_STATES \
                 and self._mission_state is not None:
             self._events.put({
                 'state': 'busy', 'url': url,

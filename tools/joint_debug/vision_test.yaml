@@ -1,0 +1,21 @@
+vision_detect:
+  ros__parameters:
+    image_topic: /test/image
+    line_enable: true
+    qr_enable: false
+    process_rate: 10.0
+    debug: true
+    line_mode: dual_white
+    roi_top: 0.60
+    num_bands: 10
+    band_height_px: 12
+    min_line_pixels: 300
+    max_slope: 1.5
+    max_run_width_ratio: 0.20
+    min_bands: 3
+    white_s_max: 90
+    white_v_min: 140
+    dual_min_gap_ratio: 0.12
+    dual_max_gap_ratio: 0.95
+    dual_max_run_width_ratio: 0.15
+    dual_single_side: true

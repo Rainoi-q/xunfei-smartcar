@@ -4,8 +4,12 @@ import math
 
 import pytest
 
-from mission_manager.core import (DOCKING, DONE, FAILED, IDLE, NAVIGATING,
-                                  READY_STATES, LegQueue, MissionMachine,
+from mission_manager.core import (DOCKING, DONE, FAILED, FAIL, IDLE, LINE,
+                                  NAV, NAVIGATING, READY_STATES,
+                                  RUN_HOLD_DOCK, RUN_HOLD_POINT5, RUN_LINE,
+                                  RUN_NAV_POINT1, RUN_NAV_POINT5,
+                                  RUN_NAV_PROCESSING, RUN_WAIT_QR, STOP,
+                                  CompetitionRun, LegQueue, MissionMachine,
                                   is_url_like, parse_qr_destination)
 from waypoint_nav.core import (Waypoint, load_config, quaternion_to_yaw,
                                resolve_route, yaw_to_quaternion)
@@ -288,3 +292,127 @@ def test_multi_leg_mission_sequence():
     assert legs.advance() is True
     assert machine.start(legs.current(), legs.current(), {}, 3.0)
     assert machine.state == NAVIGATING
+
+
+# ----------------------------------------------------------------------
+# 比赛流程：起点 → 1 号点扫码 → 加工区停 5s → 5 号点等 5s → 巡线
+# ----------------------------------------------------------------------
+def test_run_full_flow():
+    run = CompetitionRun(dock_hold_sec=5.0, final_hold_sec=5.0)
+    action = run.start(0.0)
+    assert action.kind == NAV and action.route == 'dock_1'
+    assert run.state == RUN_NAV_POINT1
+
+    action = run.nav_done(True, 10.0)
+    assert action.kind == STOP
+    assert run.state == RUN_WAIT_QR
+
+    action = run.order(['dock_2'], 15.0)
+    assert action.kind == NAV and action.route == 'dock_2'
+    assert run.state == RUN_NAV_PROCESSING
+
+    action = run.nav_done(True, 20.0)
+    assert action.kind == STOP
+    assert run.state == RUN_HOLD_DOCK
+    assert run.tick(24.9) is None
+
+    action = run.tick(25.1)
+    assert action.kind == NAV and action.route == 'dock_5'
+    assert run.state == RUN_NAV_POINT5
+
+    action = run.nav_done(True, 30.0)
+    assert action.kind == STOP
+    assert run.state == RUN_HOLD_POINT5
+    assert run.tick(34.9) is None
+
+    action = run.tick(35.1)
+    assert action.kind == LINE
+    assert run.state == RUN_LINE
+    assert run.active()
+    # 巡线阶段不再有整体超时
+    assert run.tick(1000.0) is None
+
+
+def test_run_order_arrives_on_the_way_to_point1():
+    run = CompetitionRun()
+    run.start(0.0)
+    assert run.order(['dock_3'], 3.0) is None  # 先存起来
+    assert run.state == RUN_NAV_POINT1
+    action = run.nav_done(True, 10.0)
+    assert action.kind == NAV and action.route == 'dock_3'
+    assert run.state == RUN_NAV_PROCESSING
+
+
+def test_run_order_on_way_does_not_change_wait_flow():
+    run = CompetitionRun()
+    run.start(0.0)
+    run.order(['dock_2'], 2.0)
+    run.nav_done(True, 10.0)
+    action = run.order(['dock_4'], 12.0)
+    assert action is None  # 已在去加工区，不再改目的地
+    assert run.state == RUN_NAV_PROCESSING
+
+
+def test_run_waits_for_qr_then_times_out():
+    run = CompetitionRun(wait_qr_timeout=30.0)
+    run.start(0.0)
+    run.nav_done(True, 5.0)
+    assert run.state == RUN_WAIT_QR
+    assert run.tick(20.0) is None
+    action = run.tick(35.1)
+    assert action.kind == FAIL
+    assert run.state == FAILED
+
+
+def test_run_multi_leg_holds_between_legs():
+    run = CompetitionRun(dock_hold_sec=5.0)
+    run.start(0.0)
+    run.nav_done(True, 1.0)
+    run.order(['dock_2', 'dock_3'], 2.0)
+    run.nav_done(True, 10.0)
+    assert run.state == RUN_HOLD_DOCK
+    action = run.tick(15.1)
+    assert action.kind == NAV and action.route == 'dock_3'
+
+    run.nav_done(True, 20.0)
+    action = run.tick(25.1)
+    assert action.kind == NAV and action.route == 'dock_5'
+
+
+def test_run_navigation_failure_and_restart():
+    run = CompetitionRun()
+    run.start(0.0)
+    action = run.nav_done(False, 1.0)
+    assert action.kind == FAIL
+    assert run.state == FAILED
+    assert not run.active()
+    action = run.start(2.0)
+    assert action.kind == NAV
+    assert run.state == RUN_NAV_POINT1
+
+
+def test_run_ignores_order_when_idle():
+    run = CompetitionRun()
+    assert run.order(['dock_2'], 1.0) is None
+    assert run.state == IDLE
+    assert len(run.legs) == 0
+
+
+def test_run_reset():
+    run = CompetitionRun()
+    run.start(0.0)
+    run.nav_done(True, 1.0)
+    run.order(['dock_2'], 2.0)
+    run.reset(3.0)
+    assert run.state == IDLE
+    assert not run.active()
+    assert run.label() == ''
+
+
+def test_run_overall_timeout():
+    run = CompetitionRun(timeout=60.0)
+    run.start(0.0)
+    assert run.tick(50.0) is None
+    action = run.tick(61.0)
+    assert action.kind == FAIL
+    assert run.state == FAILED

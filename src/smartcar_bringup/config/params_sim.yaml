@@ -9,6 +9,22 @@
 #   再在 sim.launch.py 里按 [params.yaml, params_sim.yaml] 顺序传入。
 # ======================================================================
 
+vision_detect:
+  ros__parameters:
+    # 仿真赛道还是白底黑线，别用比赛场地的双白线模式
+    line_mode: single
+
+line_follower:
+  ros__parameters:
+    # 实车默认关（等 line_enable）；仿真可能用 enable_mission:=false
+    # 单看巡线，保持一启动就输出
+    enable: true
+
+mission_manager:
+  ros__parameters:
+    # 仿真演示保持一启动就巡线（实车比赛流程反过来，要最后才开）
+    initial_line_enable: true
+
 parking:
   ros__parameters:
     # 正交视角下二维码高度占比不随距离变化，仿真改走深度测距。

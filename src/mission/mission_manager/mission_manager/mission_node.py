@@ -1,21 +1,28 @@
-"""任务状态机：二维码下单 → nav2 导航 → 二维码泊车投递。
+"""任务状态机：二维码下单 → nav2 导航 → 泊车投递 / 比赛全流程。
+
+两种流程：
+  旧流程（扫码后出发）：/mission/start 发路线名 → 导航 → 二维码泊车。
+  比赛流程：/mission/start 发 "run" →
+      起点 → NAV_POINT1（1 号点）→ WAIT_QR（等墙上的码）→
+      对应加工区 → HOLD_DOCK 停 5s → NAV_POINT5（5 号点）→
+      HOLD_POINT5 停 5s → LINE_RUN（蓝底双白线居中巡线）。
 
 订阅：
-    /perception/qr_payload   std_msgs/String   二维码 JSON（自动下单）
+    /perception/qr_payload   std_msgs/String   二维码 JSON（旧流程自动下单）
                                               URL 码交给 qr_order_resolver
     /mission/order           std_msgs/String   qr_order_resolver 的订单 JSON
                                               destinations 可含多段加工点
-    /mission/start           std_msgs/String   手动开始：路线名，或 JSON
-                                              {"destination":"door_3"}
+    /mission/start           std_msgs/String   手动开始：路线名 / JSON /
+                                              "run"（比赛流程）
     /mission/reset           std_msgs/Bool     true 回到 IDLE
     /mission/nav_done        std_msgs/Bool     航点导航结果
-    /mission/parked          std_msgs/Bool     泊车结果
+    /mission/parked          std_msgs/Bool     泊车结果（旧流程）
 
 发布：
     /mission/nav_start       std_msgs/String   发给 waypoint_nav 的路线名
     /mission/stop            std_msgs/Bool     取消导航
-    /control/parking_enable  std_msgs/Bool     启动/停止泊车
-    /control/line_enable     std_msgs/Bool     任务期间暂停/恢复巡线
+    /control/parking_enable  std_msgs/Bool     启动/停止泊车（旧流程）
+    /control/line_enable     std_msgs/Bool     暂停/恢复巡线（比赛流程最后一段）
     /control/nav_active      std_msgs/Bool     导航阶段让 nav2 独占 /cmd_vel
     /mission/state           std_msgs/String   一行状态，HUD/视频用
     /mission/status          std_msgs/String   JSON 详细状态
@@ -34,8 +41,8 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, String
 
 from mission_manager.core import (
-    DOCKING, IDLE, READY_STATES, LegQueue, MissionMachine,
-    parse_qr_destination)
+    DOCKING, IDLE, READY_STATES, CompetitionRun, LegQueue,
+    MissionMachine, parse_qr_destination)
 
 
 class MissionManager(Node):
@@ -52,6 +59,17 @@ class MissionManager(Node):
         self.declare_parameter('status_rate', 1.0)
         # 仿真/局部演示没有 nav2 时置 true：二维码下单后直接进入泊车
         self.declare_parameter('skip_navigation', False)
+        # 启动时是否直接使能巡线。比赛流程是 nav2 先走，巡线必须最后才开，
+        # 默认 false；单独跑巡线（car_run.sh line）时由脚本显式打开。
+        self.declare_parameter('initial_line_enable', False)
+
+        # ---- 比赛流程（/mission/start 发 "run"）----
+        self.declare_parameter('run_start_point', 'dock_1')   # 1 号点
+        self.declare_parameter('run_final_point', 'dock_5')   # 5 号点
+        self.declare_parameter('run_dock_hold_sec', 5.0)      # 加工区停靠
+        self.declare_parameter('run_final_hold_sec', 5.0)     # 5 号点等待
+        self.declare_parameter('run_wait_qr_timeout', 90.0)   # 1 号点等码
+        self.declare_parameter('run_timeout', 360.0)          # 扫码→5 号点
 
         self.auto_start = bool(
             self.get_parameter('auto_start_from_qr').value)
@@ -66,6 +84,21 @@ class MissionManager(Node):
         self.machine.state_since = time.monotonic()
         self.aliases = self._load_aliases()
         self._legs = LegQueue()
+
+        self.initial_line_enable = bool(
+            self.get_parameter('initial_line_enable').value)
+        self.run = CompetitionRun(
+            start_point=str(self.get_parameter('run_start_point').value),
+            final_point=str(self.get_parameter('run_final_point').value),
+            dock_hold_sec=float(
+                self.get_parameter('run_dock_hold_sec').value),
+            final_hold_sec=float(
+                self.get_parameter('run_final_hold_sec').value),
+            wait_qr_timeout=float(
+                self.get_parameter('run_wait_qr_timeout').value),
+            timeout=float(self.get_parameter('run_timeout').value))
+        # 'run'=比赛流程；'mission'=旧流程；None=空闲
+        self._mode = None
 
         self._last_state = None
         self._last_status = 0.0
@@ -104,6 +137,11 @@ class MissionManager(Node):
             '超时=%.0fs 目的地别名=%d 条' % (
                 self.auto_start, self.auto_start_from_order,
                 self.machine.timeout, len(self.aliases)))
+        self.get_logger().info(
+            '比赛流程：%s → 扫码 → 加工区停 %.0fs → %s 等 %.0fs → 巡线 '
+            '（发 /mission/start "run" 开始）' % (
+                self.run.start_point, self.run.dock_hold_sec,
+                self.run.final_point, self.run.final_hold_sec))
 
     # ------------------------------------------------------------------
     def _load_aliases(self):
@@ -135,6 +173,18 @@ class MissionManager(Node):
 
         raw = (msg.data or '').strip()
         if not raw:
+            return
+
+        if self._mode == 'run':
+            # 比赛流程里二维码由 /mission/order 承担，不再旧流程自动下单；
+            # 流程失败后也留在 run 模式等 reset，不让旧流程偷偷接管。
+            if self.run.active():
+                self.get_logger().info(
+                    '比赛流程进行中，忽略二维码直接下单：%s' % raw)
+            else:
+                self.get_logger().info(
+                    '比赛流程已结束（%s），忽略二维码；先 /mission/reset'
+                    % self.run.state)
             return
 
         destination, data, url_ignored = parse_qr_destination(raw)
@@ -176,6 +226,23 @@ class MissionManager(Node):
             self.get_logger().error('订单没有可用目的地，忽略')
             return
 
+        if self._mode == 'run':
+            if not self.run.active():
+                # 失败/结束后停在 run 模式，等 reset；不要回退到旧流程
+                self.get_logger().info(
+                    '比赛流程已结束（%s），忽略订单；先 /mission/reset'
+                    % self.run.state)
+                return
+            self.get_logger().info(
+                '比赛流程收到订单 %s：物品=%s 类别=%s 加工点=%s' % (
+                    order.get('order_id', '-'), order.get('item') or '-',
+                    order.get('category') or '-', ' -> '.join(legs)))
+            action = self.run.order(legs, time.monotonic())
+            if action is not None:
+                self._apply_run_action(action)
+                self._emit_event('run_order', destinations=legs)
+            return
+
         if self.machine.state not in READY_STATES:
             self.get_logger().info(
                 '当前状态 %s，忽略订单 %s' % (
@@ -193,6 +260,31 @@ class MissionManager(Node):
         text = (msg.data or '').strip()
         if not text:
             return
+
+        if text.lower() in ('run', 'competition', 'run_start'):
+            if self._mode == 'run' and self.run.active():
+                self.get_logger().warning('比赛流程已在执行，忽略重复开始')
+                return
+            if (self._mode == 'mission'
+                    and self.machine.state not in READY_STATES):
+                self.get_logger().warning(
+                    '旧任务状态 %s 未结束，先发 /mission/reset'
+                    % self.machine.state)
+                return
+            action = self.run.start(time.monotonic())
+            if action is None:
+                return
+            self._mode = 'run'
+            self.pub_stop.publish(Bool(data=False))
+            self._apply_run_action(action)
+            self._emit_event('run_start')
+            self.get_logger().info(
+                '比赛流程开始：%s → 等二维码 → 加工区停 %.0fs → %s 等 %.0fs '
+                '→ 巡线' % (
+                    self.run.start_point, self.run.dock_hold_sec,
+                    self.run.final_point, self.run.final_hold_sec))
+            return
+
         if self.machine.state != IDLE:
             self.get_logger().warning(
                 '当前状态 %s，先发 /mission/reset 再开始' % self.machine.state)
@@ -212,6 +304,7 @@ class MissionManager(Node):
         if not destination:
             self.get_logger().warning('手动任务缺少目的地')
             return
+        self._mode = 'mission'
         self._legs.reset()
         self._begin(destination, order, source='manual')
 
@@ -242,6 +335,16 @@ class MissionManager(Node):
     def on_nav_done(self, msg):
         now = time.monotonic()
         ok = bool(msg.data)
+
+        if self._mode == 'run' and self.run.active():
+            action = self.run.nav_done(ok, now)
+            if action is not None:
+                self._apply_run_action(action)
+                self._emit_event('nav_done', ok=ok,
+                                 leg=self.run.legs.position(),
+                                 legs=len(self.run.legs))
+            return
+
         if not self.machine.nav_done(ok, now):
             return
         self._publish_gates(nav=False)
@@ -257,6 +360,9 @@ class MissionManager(Node):
                          legs=len(self._legs))
 
     def on_parked(self, msg):
+        if self._mode == 'run':
+            # 比赛流程的"泊车"是到点停车 hold 秒，不用二维码泊车节点
+            return
         now = time.monotonic()
         ok = bool(msg.data)
         if not self.machine.parked(ok, now):
@@ -297,6 +403,8 @@ class MissionManager(Node):
         # 要重新巡线请显式发 /control/line_enable true
         self._publish_gates(line=False, nav=False)
         self._legs.reset()
+        self.run.reset(time.monotonic())
+        self._mode = None
         self.machine.reset(time.monotonic())
         self._emit_state(force=True)
         self._emit_event('reset')
@@ -305,9 +413,18 @@ class MissionManager(Node):
     def tick(self):
         now = time.monotonic()
         if not self._initial_published:
-            # 启动时把开关状态广播一次，晚启动的节点也能收到
+            # 启动时把开关状态广播一次，晚启动的节点也能收到。
+            # 巡线默认不开：比赛流程先 nav2 导航，巡线要等 5 号点之后。
             self._initial_published = True
-            self._publish_gates(line=True, nav=False)
+            self._publish_gates(
+                line=self.initial_line_enable, nav=False)
+
+        if self._mode == 'run' and self.run.active():
+            action = self.run.tick(now)
+            if action is not None:
+                self._apply_run_action(action)
+                self._emit_event('run_tick', step=action.kind,
+                                 route=action.route)
 
         if self.machine.tick(now):
             self.pub_stop.publish(Bool(data=True))
@@ -334,44 +451,93 @@ class MissionManager(Node):
             self._publish_status()
 
     # ------------------------------------------------------------------
-    def _emit_state(self, force=False):
-        state = self.machine.state
-        if not force and state == self._last_state:
+    # 比赛流程动作执行
+    # ------------------------------------------------------------------
+    def _apply_run_action(self, action):
+        if action is None:
             return
-        self._last_state = state
-        mission = self.machine.current
-        text = state
-        if mission.route:
-            text += ' ' + mission.route
-        self.pub_state.publish(String(data=text))
+        if action.kind == 'nav':
+            self._publish_gates(line=False, nav=True)
+            self.pub_parking.publish(Bool(data=False))
+            self.pub_nav_start.publish(String(data=action.route))
+            self.get_logger().info('比赛流程：导航到 %s' % action.route)
+        elif action.kind == 'stop':
+            self._publish_gates(line=False, nav=False)
+            self.pub_parking.publish(Bool(data=False))
+            self.get_logger().info(
+                '比赛流程：原地停车（%s）' % self.run.state)
+        elif action.kind == 'line':
+            self.pub_parking.publish(Bool(data=False))
+            self._publish_gates(line=True, nav=False)
+            self.get_logger().info('比赛流程：开始巡线')
+        elif action.kind == 'fail':
+            self.pub_stop.publish(Bool(data=True))
+            self._publish_gates(line=False, nav=False)
+            self.pub_parking.publish(Bool(data=False))
+            self.get_logger().error(
+                '比赛流程失败：%s' % self.run.message)
+        self._emit_state(force=True)
 
-    def _publish_status(self):
+    def _active_state(self):
+        if self._mode == 'run':
+            return self.run.state
+        return self.machine.state
+
+    def _status_fields(self):
+        if self._mode == 'run':
+            label = self.run.label()
+            return {
+                'state': self.run.state,
+                'destination': label,
+                'route': label,
+                'message': self.run.message,
+                'order': {},
+            }
         mission = self.machine.current
-        payload = {
+        return {
             'state': self.machine.state,
             'destination': mission.destination,
             'route': mission.route,
             'message': mission.message,
             'order': mission.order,
-            'leg': self._legs.position(),
-            'legs': len(self._legs),
-            'leg_destination': self._legs.current(),
-            'elapsed': round(time.monotonic() - mission.started_at, 1)
-            if mission.started_at else 0.0,
         }
+
+    def _emit_state(self, force=False):
+        state = self._active_state()
+        if not force and state == self._last_state:
+            return
+        self._last_state = state
+        text = state
+        if self._mode == 'run':
+            label = self.run.label()
+            if label:
+                text += ' ' + label
+        elif self.machine.current.route:
+            text += ' ' + self.machine.current.route
+        self.pub_state.publish(String(data=text))
+
+    def _publish_status(self):
+        payload = dict(self._status_fields())
+        if self._mode == 'run':
+            legs = self.run.legs
+            started_at = self.run.started_at
+        else:
+            legs = self._legs
+            started_at = self.machine.current.started_at
+        payload.update({
+            'mode': self._mode or 'idle',
+            'leg': legs.position(),
+            'legs': len(legs),
+            'leg_destination': legs.current(),
+            'elapsed': round(time.monotonic() - started_at, 1)
+            if started_at else 0.0,
+        })
         self.pub_status.publish(
             String(data=json.dumps(payload, ensure_ascii=False)))
 
     def _emit_event(self, kind, **extra):
-        mission = self.machine.current
-        payload = {
-            'event': kind,
-            'state': self.machine.state,
-            'destination': mission.destination,
-            'route': mission.route,
-            'order': mission.order,
-            'message': mission.message,
-        }
+        payload = {'event': kind}
+        payload.update(self._status_fields())
         payload.update(extra)
         self.pub_event.publish(
             String(data=json.dumps(payload, ensure_ascii=False)))

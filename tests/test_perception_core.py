@@ -9,6 +9,7 @@ from lighting_adaptor.core import BrightnessClassifier, ExposureController
 from obstacle_avoider.core import (CLEAR, SLOW, STOP, depth_roi_min,
                                    evaluate_scan, state_for)
 from ocr_reader.core import clean_text, parse_tesseract_tsv, text_quality
+from scan_filter.core import filter_ranges
 
 
 # ----------------------------------------------------------------------
@@ -254,3 +255,28 @@ def test_text_quality():
     assert text_quality('abc123') == pytest.approx(1.0)
     assert text_quality('!!') == pytest.approx(0.0)
     assert text_quality('A!!') == pytest.approx(1.0 / 3.0)
+
+
+# ----------------------------------------------------------------------
+# 雷达近距离回波过滤（scan_filter）
+# ----------------------------------------------------------------------
+def test_filter_ranges_drops_near_and_invalid():
+    ranges = [float('inf'), 0.10, 0.45, 0.50, float('nan'), 0.0, 3.0]
+    out = filter_ranges(ranges, min_range=0.45)
+    assert math.isinf(out[0])
+    assert math.isinf(out[1])
+    assert out[2] == pytest.approx(0.45)   # 恰好等于阈值保留
+    assert out[3] == pytest.approx(0.50)
+    assert math.isinf(out[4])              # NaN -> inf
+    assert math.isinf(out[5])
+    assert out[6] == pytest.approx(3.0)
+    assert ranges[1] == pytest.approx(0.10)  # 不修改原列表
+
+
+def test_filter_ranges_optional_max():
+    out = filter_ranges([0.50, 2.50, 2.51], min_range=0.20, max_range=2.50)
+    assert out[0] == pytest.approx(0.50)
+    assert out[1] == pytest.approx(2.50)
+    assert math.isinf(out[2])
+    # max_range=0 表示不限远距离
+    assert filter_ranges([5.0], 0.2, 0) == [5.0]

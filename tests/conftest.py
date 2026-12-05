@@ -18,6 +18,7 @@ PACKAGE_DIRS = [
     os.path.join(ROOT, 'src', 'perception', 'vision_detect'),
     os.path.join(ROOT, 'src', 'perception', 'lighting_adaptor'),
     os.path.join(ROOT, 'src', 'perception', 'ocr_reader'),
+    os.path.join(ROOT, 'src', 'perception', 'scan_filter'),
     os.path.join(ROOT, 'src', 'control', 'line_follower'),
     os.path.join(ROOT, 'src', 'control', 'obstacle_avoider'),
     os.path.join(ROOT, 'src', 'control', 'cmd_vel_arbiter'),
